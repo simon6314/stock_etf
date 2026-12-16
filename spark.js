@@ -45,8 +45,8 @@ function sparkSvg(ysym, w = 64, h = 28, cls = 'sc-spark') {
   if (!c || !c.prices) return `<div class="${cls} empty"></div>`;
   const q = realMarketPrices[ysym] || {};
   const pts = [...c.prices];
-  if (q.price && (typeof isMarketOpen !== 'function' || isMarketOpen())) pts.push(q.price);   // 盤中把最新價接在最後
-  const prev = q.adjPrev || (q.price != null && q.change != null ? q.price - q.change : pts[0]);
+  if (q.realPrice && (typeof isMarketOpen !== 'function' || isMarketOpen())) pts.push(q.realPrice);   // 盤中把 Worker 給的最新真實價接在最後（不用模擬跳動的價格）
+  const prev = q.adjPrev || pts[0];
   const last = pts[pts.length - 1];
   const lo = Math.min(...pts, prev), hi = Math.max(...pts, prev), span = hi - lo || 1, pad = 2;
   const x = i => (pts.length === 1 ? w / 2 : i / (pts.length - 1) * (w - pad * 2) + pad);

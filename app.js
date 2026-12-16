@@ -594,7 +594,8 @@ async function fetchRealNetworkQuotes() {
           realMarketPrices[sym] = {
             ...offline,
             ...alignedData,
-            adjPrev: alignedData.price - changeVal
+            adjPrev: alignedData.price - changeVal,
+            realPrice: alignedData.price // Worker 給的真實價格（不含下面 3 秒一次的模擬跳動）
           };
           successCount++;
         }
