@@ -1724,3 +1724,15 @@ body {
   }
 }
 
+
+/* ===== 首頁迷你折線圖 ===== */
+.sc-spark { width: 64px; height: 28px; flex: none; margin: 0 10px; overflow: visible; }
+.sc-spark.empty { display: block; }
+.tc-spark-wrap { height: 44px; margin: 2px 0 6px; }
+.tc-spark { width: 100%; height: 44px; display: block; overflow: visible; }
+.sc-spark .sp-line, .tc-spark .sp-line { fill: none; stroke-width: 1.6; stroke-linejoin: round; stroke-linecap: round; stroke: var(--text-muted); }
+.sp-prev { stroke: var(--text-muted); stroke-width: 0.6; stroke-dasharray: 2 2; opacity: .6; vector-effect: non-scaling-stroke; }
+.sp-area { fill: transparent; stroke: none; }
+.up .sp-line { stroke: var(--up); } .up .sp-area { fill: var(--up-dim); }
+.down .sp-line { stroke: var(--down); } .down .sp-area { fill: var(--down-dim); }
+@media (max-width: 380px) { .sc-spark { width: 48px; margin: 0 6px; } }

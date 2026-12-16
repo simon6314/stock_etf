@@ -206,6 +206,7 @@ let watchlist = []; // 用戶自選股清單（含購買成本與數量）
 let currentActiveSymbol = null; // 當前右側詳情面板選定的股票
 let currentChart = null; // Chart.js 物件快取
 let currentChartRange = "1D"; // 當前圖表選取的時間範圍
+let currentPortfolioRange = "1D"; // 資產走勢圖的時間範圍（原本沒宣告，首頁載入時會報錯）
 let realMarketPrices = {}; // 用於快取最新一次從網路上抓取到的真實價格
 let mobileActiveTab = "watchlist"; // 行動端當前分頁：'watchlist' 或 'detail'
 let sortingBy = "name"; // 排序模式: 'name', 'change', 'volume'
@@ -1071,6 +1072,7 @@ function renderWatchlist() {
           <div class="sc-sym">${item.symbol}</div>
           <div class="sc-name">${item.name}</div>
         </div>
+        ${typeof sparkSvg === "function" ? sparkSvg(sym) : ""}
         <div class="sc-right">
           <div class="sc-price">${formatMoney(priceData.price)}</div>
           <div class="sc-chg ${change > 0 ? "up" : (change < 0 ? "down" : "")}">${formattedChg}</div>
