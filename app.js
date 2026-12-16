@@ -1537,6 +1537,15 @@ function setRange(range, element) {
   }
 }
 
+// 走勢圖的基準實線（1日＝昨收，其他區間＝區間第一天），跟首頁迷你圖一樣
+function makeRefLine(n, value, label) {
+  return {
+    label, data: new Array(n).fill(value), isRef: true,
+    borderColor: "rgba(160, 174, 196, 0.85)", borderWidth: 1.5,
+    pointRadius: 0, pointHoverRadius: 0, fill: false, tension: 0, order: 2
+  };
+}
+
 async function renderHistoricalChart(ysym, range) {
   const ctx = document.getElementById("main-chart");
   if (!ctx) return;
@@ -1555,8 +1564,11 @@ async function renderHistoricalChart(ysym, range) {
   try {
     const candlesData = await getStockCandlesData(ysym, range, signal);
     
-    // 3. 開始繪製 Chart.js
-    const isUp = candlesData.prices[candlesData.prices.length - 1] >= candlesData.prices[0];
+    // 3. 開始繪製 Chart.js（顏色看最後一點 vs 基準：1日比昨收，其他比區間第一天）
+    const q = realMarketPrices[ysym] || {};
+    const refVal = range === "1D" && q.adjPrev ? q.adjPrev : candlesData.prices[0];
+    const refLabel = range === "1D" && q.adjPrev ? "昨收" : "區間起點";
+    const isUp = candlesData.prices[candlesData.prices.length - 1] >= refVal;
     const lineColor = isUp ? "#f04f5e" : "#10d98a";
     const glowColor = isUp ? "rgba(240, 79, 94, 0.25)" : "rgba(16, 217, 138, 0.25)";
 
@@ -1579,8 +1591,9 @@ async function renderHistoricalChart(ysym, range) {
           pointRadius: range === "1W" || range === "1D" ? 1.5 : 0,
           pointHoverRadius: 5,
           pointBackgroundColor: lineColor,
-          pointHoverBackgroundColor: "#ffffff"
-        }]
+          pointHoverBackgroundColor: "#ffffff",
+          order: 1
+        }, makeRefLine(candlesData.prices.length, refVal, refLabel)]
       },
       options: {
         responsive: true,
@@ -1596,9 +1609,13 @@ async function renderHistoricalChart(ysym, range) {
             borderWidth: 1,
             padding: 10,
             displayColors: false,
+            filter: item => !item.dataset.isRef,
             callbacks: {
               label: function(context) {
                 return ` 價格: $${formatMoney(context.raw)}`;
+              },
+              afterLabel: function() {
+                return ` ${refLabel}: $${formatMoney(refVal)}`;
               }
             }
           }
@@ -1728,8 +1745,14 @@ async function renderPortfolioChart(range) {
       retEl.className = `ms-val ${isUp ? "up" : "down"}`;
     }
 
-    // 5. 繪製 Chart.js 線圖
-    const isUp = finalVal >= initialVal;
+    // 5. 繪製 Chart.js 線圖（基準：1日＝昨收總市值，其他＝區間第一天）
+    const prevTotal = holdings.reduce((s, h) => {
+      const q = realMarketPrices[h.ysym] || {};
+      return q.adjPrev ? s + h.totalShares * q.adjPrev : NaN;
+    }, 0);
+    const pRefVal = range === "1D" && Number.isFinite(prevTotal) && prevTotal > 0 ? prevTotal : initialVal;
+    const pRefLabel = pRefVal === initialVal ? "區間起點" : "昨收市值";
+    const isUp = finalVal >= pRefVal;
     const lineColor = isUp ? "#f04f5e" : "#10d98a";
     const glowColor = isUp ? "rgba(240, 79, 94, 0.25)" : "rgba(16, 217, 138, 0.25)";
 
@@ -1752,8 +1775,9 @@ async function renderPortfolioChart(range) {
           pointRadius: range === "1W" || range === "1D" ? 1.5 : 0,
           pointHoverRadius: 6,
           pointBackgroundColor: lineColor,
-          pointHoverBackgroundColor: "#ffffff"
-        }]
+          pointHoverBackgroundColor: "#ffffff",
+          order: 1
+        }, makeRefLine(portfolioPrices.length, pRefVal, pRefLabel)]
       },
       options: {
         responsive: true,
@@ -1769,9 +1793,13 @@ async function renderPortfolioChart(range) {
             borderWidth: 1,
             padding: 10,
             displayColors: false,
+            filter: item => !item.dataset.isRef,
             callbacks: {
               label: function(context) {
                 return ` 總資產估值: $${formatMoney(context.raw, 0)}`;
+              },
+              afterLabel: function() {
+                return ` ${pRefLabel}: $${formatMoney(pRefVal, 0)}`;
               }
             }
           }
