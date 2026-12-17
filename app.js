@@ -1598,6 +1598,8 @@ async function renderHistoricalChart(ysym, range) {
       options: {
         responsive: true,
         maintainAspectRatio: false,
+        // 手指點在圖上任何位置（不用剛好點到點）就顯示那個時間的價格
+        interaction: { mode: "index", intersect: false },
         plugins: {
           legend: { display: false },
           tooltip: {
@@ -1782,6 +1784,8 @@ async function renderPortfolioChart(range) {
       options: {
         responsive: true,
         maintainAspectRatio: false,
+        // 手指點在圖上任何位置（不用剛好點到點）就顯示那個時間的價格
+        interaction: { mode: "index", intersect: false },
         plugins: {
           legend: { display: false },
           tooltip: {
