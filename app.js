@@ -1422,114 +1422,146 @@ let portfolioChartAbortController = null;
 let currentPortfolioChart = null;
 
 // 共用 K 線與模擬走勢資料拉取/生成核心函數
-async function getStockCandlesData(ysym, range, signal) {
-  // 1. 優先嘗試向專屬代理拉取真正的富果歷史/即時 K 線走勢
+// 取得 K 線：
+//   1日／1週／1月／3月 → Worker（富果）
+//   1年 → Worker 不支援（回 No candle data），改向證交所逐月抓日收盤價，過去的月份存在瀏覽器裡不重抓
+//   1週以上的區間，Worker 只到昨天，所以把今天的即時價接在最後一點，跟 1日 對得起來
+//   抓不到就回傳 failed，不再用亂數模擬走勢
+async function getStockCandlesData(ysym, range, signal, onProgress) {
+  let data = null;
   try {
     const fetchUrl = `${MY_PROXY_WORKER_URL}/?symbol=${encodeURIComponent(ysym)}&type=candles&range=${range}`;
     const response = await fetch(fetchUrl, { signal });
     if (response.ok) {
-      const alignedData = await response.json();
-      if (alignedData && alignedData.prices && alignedData.prices.length > 0) {
-        return {
-          labels: alignedData.labels,
-          prices: alignedData.prices,
-          high: alignedData.high,
-          low: alignedData.low,
-          vol: alignedData.vol,
-          success: true
-        };
+      const d = await response.json();
+      if (d && Array.isArray(d.prices) && d.prices.length > 0) {
+        data = { labels: d.labels.map(String), prices: d.prices.map(Number), vol: d.vol, source: "富果" };
       }
     }
   } catch (err) {
-    if (err.name === "AbortError") throw err; // 拋出取消異常，供上層捕獲
-    console.warn(`[K線拉取] 無法載入 ${ysym} 真實 K 線，將降級使用確定性模擬`, err.message);
+    if (err.name === "AbortError") throw err;
+    console.warn(`[K線拉取] Worker 抓不到 ${ysym} ${range}`, err.message);
   }
 
-  // 2. 降級防禦：使用「確定性」模擬走勢演算法 (Seed-based PRNG)
-  const currentPrice = realMarketPrices[ysym]?.price || OFFLINE_PRICES_DATABASE[ysym]?.price || 100.0;
-  const is1D = range === "1D";
-  const twseTimes = ["09:00", "09:30", "10:00", "10:30", "11:00", "11:30", "12:00", "12:30", "13:00", "13:30"];
-  
-  // 獲取當前台北時間，確保在交易時間內只畫「已發生的點」
-  const now = new Date();
-  const twTime = new Date(now.toLocaleString("en-US", { timeZone: "Asia/Taipei" }));
-  const isWeekday = twTime.getDay() >= 1 && twTime.getDay() <= 5;
-  const currentTotalMin = twTime.getHours() * 60 + twTime.getMinutes();
-  
-  // 生成決定性的隨機數種子，基於「個股代號 + 範圍 + 今日日期」
-  const todayStr = twTime.toISOString().split("T")[0];
-  let seed = 0;
-  const seedStr = ysym + range + todayStr;
-  for (let charIdx = 0; charIdx < seedStr.length; charIdx++) {
-    seed += seedStr.charCodeAt(charIdx);
+  if (!data && range === "1Y" && /\.TW$/.test(ysym)) {
+    data = await fetchTwseYear(ysym, signal, onProgress);
   }
-  
-  function getNextRandom() {
-    const x = Math.sin(seed++) * 10000;
-    return x - Math.floor(x);
+  if (!data) {
+    return { labels: [], prices: [], high: null, low: null, vol: "--", success: false, failed: true };
   }
 
-  let filteredTimes = [];
-  if (is1D) {
-    twseTimes.forEach(timeStr => {
-      const [h, m] = timeStr.split(":").map(Number);
-      const pointMin = h * 60 + m;
-      if (isWeekday && currentTotalMin >= 9 * 60 && currentTotalMin < 13 * 60 + 30) {
-        if (pointMin > currentTotalMin) return;
-      }
-      filteredTimes.push(timeStr);
-    });
-    if (filteredTimes.length === 0) {
-      filteredTimes.push("09:00");
-    }
-  }
-
-  const points = is1D ? filteredTimes.length : (range === "1W" ? 7 : (range === "1M" ? 30 : (range === "3M" ? 90 : 12)));
-  let basePrice = currentPrice * (0.95 + getNextRandom() * 0.08);
-  
-  const prices = [];
-  const labels = [];
-
-  for (let i = 0; i < points; i++) {
-    const change = (getNextRandom() - 0.48) * 0.015 * basePrice;
-    basePrice += change;
-    
-    if (i === points - 1) {
-      prices.push(currentPrice);
-    } else {
-      prices.push(parseFloat(basePrice.toFixed(2)));
-    }
-
-    if (is1D) {
-      labels.push(filteredTimes[i]);
-    } else if (range === "1W") {
-      labels.push(`Day ${i + 1}`);
-    } else if (range === "1M" || range === "3M") {
-      labels.push(`5/${i + 1}`);
-    } else {
-      labels.push(`Month ${i + 1}`);
-    }
-  }
-
-  const maxPrice = Math.max(...prices);
-  const minPrice = Math.min(...prices);
-  const volStr = realMarketPrices[ysym]?.vol || "--";
+  // 1週以上：今天有開盤的話，把今天的即時價接在最後
+  if (range !== "1D") appendTodayPoint(ysym, data);
 
   return {
-    labels: labels,
-    prices: prices,
-    high: maxPrice,
-    low: minPrice,
-    vol: volStr,
-    success: false
+    labels: data.labels,
+    prices: data.prices,
+    high: Math.max(...data.prices),
+    low: Math.min(...data.prices),
+    vol: data.vol || realMarketPrices[ysym]?.vol || "--",
+    source: data.source,
+    success: true
   };
+}
+
+function twTodayParts() {
+  const tw = new Date(new Date().toLocaleString("en-US", { timeZone: "Asia/Taipei" }));
+  return { y: tw.getFullYear(), m: tw.getMonth() + 1, d: tw.getDate(), dow: tw.getDay(), min: tw.getHours() * 60 + tw.getMinutes() };
+}
+function appendTodayPoint(ysym, data) {
+  const q = realMarketPrices[ysym];
+  const t = twTodayParts();
+  const label = `${String(t.m).padStart(2, "0")}/${String(t.d).padStart(2, "0")}`;
+  if (!q || !q.realPrice) return;                       // 沒有真實報價就不接
+  if (t.dow === 0 || t.dow === 6 || t.min < 9 * 60) return;  // 週末、開盤前
+  if (data.labels[data.labels.length - 1] === label) {  // 已經有今天（例如證交所當月資料）→ 用最新價更新
+    data.prices[data.prices.length - 1] = q.realPrice;
+    return;
+  }
+  // 國定假日：今天沒有成交，報價的「昨收」就是 K 線最後一天 → 價格沒變就不接
+  if (q.adjPrev && Math.abs(q.adjPrev - data.prices[data.prices.length - 1]) > 1e-6) return;
+  if (q.open === 0 || q.open === undefined && q.realPrice === q.adjPrev) return;
+  data.labels.push(label);
+  data.prices.push(q.realPrice);
+}
+
+// 證交所個股日成交資訊（STOCK_DAY），一次一個月。證交所有頻率限制，所以一個一個慢慢抓，抓過的月份存起來
+const TWSE_GAP_MS = 1600;
+let twseLastCall = 0;
+async function fetchTwseYear(ysym, signal, onProgress) {
+  const no = ysym.replace(/\.TW$/, "");
+  const t = twTodayParts();
+  const months = [];
+  for (let k = 12; k >= 0; k--) {
+    const dt = new Date(t.y, t.m - 1 - k, 1);
+    months.push({ y: dt.getFullYear(), m: dt.getMonth() + 1 });
+  }
+  const rows = [];
+  let done = 0, failed = 0;
+  for (const { y, m } of months) {
+    const key = `twse_day_${no}_${y}${String(m).padStart(2, "0")}`;
+    const isCurrent = y === t.y && m === t.m;
+    let cached = null;
+    try { cached = JSON.parse(localStorage.getItem(key) || "null"); } catch (e) {}
+    if (cached && (!isCurrent || Date.now() - cached.t < 30 * 60 * 1000)) {
+      rows.push(...cached.rows);
+    } else {
+      const wait = TWSE_GAP_MS - (Date.now() - twseLastCall);
+      if (wait > 0) await new Promise(r => setTimeout(r, wait));
+      if (signal?.aborted) throw new DOMException("aborted", "AbortError");
+      twseLastCall = Date.now();
+      try {
+        const url = `https://www.twse.com.tw/rwd/zh/afterTrading/STOCK_DAY?date=${y}${String(m).padStart(2, "0")}01&stockNo=${no}&response=json`;
+        const j = await fetch(url, { signal }).then(r => r.json());
+        const got = j.stat === "OK" && Array.isArray(j.data)
+          ? j.data.map(r => {
+              const [ry, rm, rd] = String(r[0]).split("/").map(Number);   // 民國年
+              const close = Number(String(r[6]).replace(/,/g, ""));
+              return [`${ry + 1911}-${String(rm).padStart(2, "0")}-${String(rd).padStart(2, "0")}`, close];
+            }).filter(r => Number.isFinite(r[1]) && r[1] > 0)
+          : [];
+        // 證交所回「很抱歉，沒有符合條件的資料」也算成功（那個月沒交易，例如還沒上市）
+        if (j.stat === "OK" || /沒有符合/.test(j.stat || "")) {
+          try { localStorage.setItem(key, JSON.stringify({ t: Date.now(), rows: got })); } catch (e) {}
+        } else failed++;
+        rows.push(...got);
+      } catch (err) {
+        if (err.name === "AbortError") throw err;
+        failed++;
+      }
+    }
+    done++;
+    if (onProgress) onProgress(done, months.length);
+  }
+  // 只留最近一年
+  const from = new Date(t.y - 1, t.m - 1, t.d);
+  const fromStr = `${from.getFullYear()}-${String(from.getMonth() + 1).padStart(2, "0")}-${String(from.getDate()).padStart(2, "0")}`;
+  const year = rows.filter(r => r[0] >= fromStr).sort((a, b) => a[0] < b[0] ? -1 : 1);
+  if (year.length < 2 || failed > 3) return null;
+  return {
+    labels: year.map(r => r[0].slice(5).replace("-", "/")),
+    prices: year.map(r => r[1]),
+    source: "證交所"
+  };
+}
+
+// 在畫布中間寫一行字（載入中、抓不到資料）
+function drawChartMessage(ctx, message) {
+  const c = ctx.getContext("2d");
+  const width = ctx.clientWidth || 300, height = ctx.clientHeight || 150;
+  ctx.width = width; ctx.height = height;
+  c.clearRect(0, 0, width, height);
+  c.fillStyle = "#7a8aa0";
+  c.font = "14px 'Inter', sans-serif";
+  c.textAlign = "center"; c.textBaseline = "middle";
+  c.fillText(message, width / 2, height / 2);
 }
 
 function setRange(range, element) {
   currentChartRange = range;
   
   // 移除其它 Tab active
-  document.querySelectorAll(".ttab").forEach(btn => btn.classList.remove("active"));
+  (element.parentElement || document).querySelectorAll(".ttab").forEach(btn => btn.classList.remove("active"));
   element.classList.add("active");
   
   if (currentActiveSymbol) {
@@ -1562,7 +1594,15 @@ async function renderHistoricalChart(ysym, range) {
   }
 
   try {
-    const candlesData = await getStockCandlesData(ysym, range, signal);
+    if (range === "1Y") drawChartMessage(ctx, "載入一年資料中…");
+    const candlesData = await getStockCandlesData(ysym, range, signal, (d, n) => {
+      if (d < n) drawChartMessage(ctx, `載入一年資料中…（${d}/${n} 個月）`);
+    });
+    if (candlesData.failed) {
+      drawChartMessage(ctx, "這個區間暫時抓不到資料");
+      ["ms-high", "ms-low"].forEach(id => { const el = document.getElementById(id); if (el) el.textContent = "--"; });
+      return;
+    }
     
     // 3. 開始繪製 Chart.js（顏色看最後一點 vs 基準：1日比昨收，其他比區間第一天）
     const q = realMarketPrices[ysym] || {};
@@ -1695,37 +1735,37 @@ async function renderPortfolioChart(range) {
 
   try {
     // 2. 並行獲取所有持股的 K 線數據 (Capped parallel fetching)
-    const candlePromises = holdings.map(h => getStockCandlesData(h.ysym, range, signal));
-    const allCandles = await Promise.all(candlePromises);
+    // 一檔一檔抓（1年要向證交所抓，同時抓太多會被擋）
+    if (range === "1Y") drawEmptyPortfolioChart(ctx, "載入一年資料中…");
+    const allCandles = [];
+    for (let k = 0; k < holdings.length; k++) {
+      allCandles.push(await getStockCandlesData(holdings[k].ysym, range, signal, (d, n) => {
+        if (d < n) drawEmptyPortfolioChart(ctx, `載入一年資料中…（第 ${k + 1}/${holdings.length} 檔 ${d}/${n} 個月）`);
+      }));
+    }
+    const missing = holdings.filter((h, i) => allCandles[i].failed).map(h => h.name || h.ysym);
+    if (missing.length) {
+      drawEmptyPortfolioChart(ctx, `${missing.join("、")} 這個區間抓不到資料`);
+      return;
+    }
 
-    // 3. 對齊數據並計算投資組合總值系列
-    // 使用點數最多的 K 線作為 Master labels 軸
-    let masterIndex = 0;
-    let maxPoints = 0;
-    allCandles.forEach((c, idx) => {
-      if (c.labels.length > maxPoints) {
-        maxPoints = c.labels.length;
-        masterIndex = idx;
-      }
-    });
-
-    const masterLabels = allCandles[masterIndex].labels;
-    const portfolioPrices = new Array(masterLabels.length).fill(0);
-
-    // 累加每個標的在每個時間點的市值 (當前總持股數 × 該點收盤價)
-    masterLabels.forEach((label, i) => {
-      holdings.forEach((h, stockIdx) => {
-        const candles = allCandles[stockIdx];
-        let pricePoint = 0;
-        if (candles.prices[i] !== undefined) {
-          pricePoint = candles.prices[i];
-        } else if (candles.prices.length > 0) {
-          pricePoint = candles.prices[candles.prices.length - 1];
-        } else {
-          pricePoint = h.currentPrice;
-        }
-        
-        portfolioPrices[i] += h.totalShares * pricePoint;
+    // 3. 用「日期／時間」對齊每一檔（不是用第幾個點），缺的那天沿用前一天的價格
+    const masterLabels = [];
+    allCandles.forEach(c => c.labels.forEach(l => { if (!masterLabels.includes(l)) masterLabels.push(l); }));
+    const toKey = l => {
+      const m = /^(\d{1,2})\/(\d{1,2})$/.exec(l);   // MM/DD：跨年的放後面（1年區間）
+      if (m) { const mm = +m[1], dd = +m[2]; const t = twTodayParts(); return (mm > t.m || (mm === t.m && dd > t.d) ? 0 : 1) * 10000 + mm * 100 + dd; }
+      return l;
+    };
+    if (range !== "1D") masterLabels.sort((x, y) => toKey(x) - toKey(y));
+    else masterLabels.sort();
+    const portfolioPrices = masterLabels.map(() => 0);
+    holdings.forEach((h, k) => {
+      const c = allCandles[k], map = new Map(c.labels.map((l, i) => [l, c.prices[i]]));
+      let last = c.prices[0];
+      masterLabels.forEach((l, i) => {
+        if (map.has(l)) last = map.get(l);
+        portfolioPrices[i] += h.totalShares * last;
       });
     });
 
